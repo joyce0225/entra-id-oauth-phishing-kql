@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Entra ID OAuth Phishing &amp; PRT Abuse — Threat Brief &amp; KQL Dashboard</title>
+  <style>
+    body { margin: 0; padding: 24px; background: #0f172a; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.5; }
+    .container { max-width: 820px; margin: 0 auto; background: #1e293b; border: 1px solid #334155; border-radius: 12px; overflow: hidden; box-shadow: 0 12px 32px rgba(0,0,0,0.35); }
+    .header { background: linear-gradient(135deg, #1d4ed8 0%, #0f172a 100%); padding: 28px 32px; border-bottom: 1px solid #334155; }
+    .badge { display: inline-block; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+    h1 { margin: 12px 0 6px; font-size: 24px; color: #f8fafc; }
+    .subtitle { margin: 0; color: #cbd5e1; font-size: 14px; }
+    .content { padding: 28px 32px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 24px; }
+    .kpi { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 14px 16px; }
+    .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #94a3b8; }
+    .kpi-value { font-size: 22px; font-weight: 700; color: #38bdf8; margin-top: 4px; }
+    h2 { font-size: 16px; color: #f8fafc; border-bottom: 1px solid #334155; padding-bottom: 8px; margin: 24px 0 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 16px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #334155; vertical-align: top; }
+    th { background: #0f172a; color: #94a3b8; font-weight: 600; text-transform: uppercase; font-size: 11px; letter-spacing: 0.05em; }
+    code { background: #0f172a; color: #7dd3fc; padding: 2px 6px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; }
+    .sev-high { color: #f87171; font-weight: 600; }
+    .sev-med { color: #fbbf24; font-weight: 600; }
+    .cta-bar { margin-top: 24px; padding: 16px 20px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .btn { display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; padding: 10px 16px; border-radius: 6px; font-size: 13px; font-weight: 600; }
+    .btn-secondary { background: #334155; color: #e2e8f0; }
+    .footer { padding: 16px 32px; background: #0f172a; border-top: 1px solid #334155; font-size: 12px; color: #64748b; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <span class="badge">Threat Detection Brief • Microsoft Entra ID</span>
+      <h1>Entra ID OAuth Phishing &amp; PRT Abuse — KQL Dashboard</h1>
+      <p class="subtitle">Condensed KQL translations of in-the-wild OAuth phishing &amp; ROADtx device registration detections from Elastic Security Labs.</p>
+    </div>
+
+    <div class="content">
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-label">Attack Scenarios</div>
+          <div class="kpi-value">2 Chains</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Condensed KQL Rules</div>
+          <div class="kpi-value">8 Detections</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Primary Tactics</div>
+          <div class="kpi-value">Initial Access / Persistence</div>
+        </div>
+      </div>
+
+      <h2>Executive Summary</h2>
+      <p style="font-size: 14px; color: #cbd5e1; margin-top: 0;">
+        Adversaries are abusing trusted first-party Microsoft OAuth clients (<strong>Visual Studio Code</strong> and <strong>Microsoft Authentication Broker</strong>) to harvest authorization codes, exchange them for Graph API tokens, or silently register rogue devices via <strong>ROADtx</strong> to mint persistent <strong>Primary Refresh Tokens (PRTs)</strong> that bypass MFA and Conditional Access Policies.
+      </p>
+
+      <h2>Scenario 1: OAuth Phishing as Visual Studio Code Client</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Signal</th>
+            <th>Detection Logic (Condensed KQL)</th>
+            <th>Data Source</th>
+            <th>Severity</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>1. VSCode OAuth Phishing</strong></td>
+            <td>Non-interactive <code>Member</code> OAuth sign-in using VSCode (<code>aebc6443-...</code>) to Microsoft Graph.</td>
+            <td><code>AADNonInteractiveUserSignInLogs</code></td>
+            <td class="sev-med">Medium</td>
+          </tr>
+          <tr>
+            <td><strong>2. Session Reuse + Graph</strong></td>
+            <td>Same <code>SessionId</code> across &ge;2 non-MSFT IPs spanning sign-in and Graph API within 5 min.</td>
+            <td><code>SigninLogs</code> + <code>MicrosoftGraphActivityLogs</code></td>
+            <td class="sev-high">High</td>
+          </tr>
+          <tr>
+            <td><strong>3. Concurrent Sign-Ins</strong></td>
+            <td>User signs in from &ge;2 IPs in 1h via Device Code (no MFA) or VSCode client.</td>
+            <td><code>SigninLogs</code></td>
+            <td class="sev-high">High</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>Scenario 2: Auth Broker Device Registration &amp; PRT Abuse</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Signal</th>
+            <th>Detection Logic (Condensed KQL)</th>
+            <th>Data Source</th>
+            <th>Severity</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>4. Auth Broker to DRS</strong></td>
+            <td>Single <code>SessionId</code> across &ge;2 IPs in 30m with browser UA targeting Auth Broker + DRS.</td>
+            <td><code>SigninLogs</code></td>
+            <td class="sev-high">High</td>
+          </tr>
+          <tr>
+            <td><strong>5. ADRS Token Request</strong></td>
+            <td><code>refreshToken</code> sign-in via Auth Broker (<code>29d9ed98-...</code>) to DRS with <code>adrs_access</code> scope.</td>
+            <td><code>SigninLogs</code></td>
+            <td class="sev-high">High</td>
+          </tr>
+          <tr>
+            <td><strong>6. ROADtx Device Reg</strong></td>
+            <td>1-min <code>CorrelationId</code> sequence: <code>Add device</code> (<code>10.0.19041.928</code>) &rarr; add user &rarr; add owner.</td>
+            <td><code>AuditLogs</code></td>
+            <td class="sev-high">High</td>
+          </tr>
+          <tr>
+            <td><strong>7. RT &rarr; PRT Transition</strong></td>
+            <td>Unbound Auth Broker <code>refreshToken</code> followed within 24h by <code>primaryRefreshToken</code> on same device.</td>
+            <td><code>SigninLogs</code></td>
+            <td class="sev-high">High</td>
+          </tr>
+          <tr>
+            <td><strong>8. New Device PRT</strong></td>
+            <td>First-seen <code>DeviceId</code> for user (7-day lookback) with <code>unbound</code> session status.</td>
+            <td><code>SigninLogs</code></td>
+            <td class="sev-med">Medium</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="cta-bar">
+        <div>
+          <strong style="color: #f8fafc; font-size: 14px;">Full KQL Queries &amp; Repository</strong><br />
+          <span style="font-size: 12px; color: #94a3b8;">Deploy directly into Microsoft Sentinel or Defender XDR Advanced Hunting.</span>
+        </div>
+        <div>
+          <a class="btn" href="https://github.com/joyce0225/entra-id-oauth-phishing-kql" target="_blank">View GitHub Repo</a>
+          <a class="btn btn-secondary" href="https://www.elastic.co/security-labs/blog/entra-id-oauth-phishing-detection" target="_blank">Elastic Blog</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      Generated from Elastic Security Labs research • Repository: joyce0225/entra-id-oauth-phishing-kql
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,101 @@
+// ============================================================================
+// Scenario 2: OAuth Phishing for Device Registration & PRT Abuse
+// Source: Elastic Security Labs - Microsoft Entra ID OAuth Phishing & Detections
+// Target: Microsoft Sentinel / Defender XDR (KQL)
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// Signal 1: OAuth Phishing as Microsoft Authentication Broker targeting DRS
+// Flags a single SessionId reused across >= 2 IPs within 30m with browser activity.
+// ----------------------------------------------------------------------------
+union SigninLogs, AADNonInteractiveUserSignInLogs
+| where TimeGenerated > ago(24h)
+| where AppId == "29d9ed98-a469-4536-ade2-f981bc1d605e" // Microsoft Authentication Broker
+| where ResourceIdentity == "01cb2876-7ebd-4aa4-9cc9-d28bd4d359a9" // Device Registration Service
+| where isnotempty(SessionId) and isnotempty(IPAddress)
+| extend IsBrowser = toint(UserAgent has_any ("Mozilla", "Chrome", "Safari", "Edge", "Firefox"))
+| summarize
+    DistinctIPs = dcount(IPAddress),
+    IPs = make_set(IPAddress),
+    BrowserHits = sum(IsBrowser),
+    AuthCount = count()
+    by bin(TimeGenerated, 30m), UserPrincipalName, SessionId
+| where DistinctIPs >= 2 and BrowserHits >= 1 and AuthCount >= 2;
+
+// ----------------------------------------------------------------------------
+// Signal 2: Suspicious ADRS Token Request by Microsoft Auth Broker
+// ----------------------------------------------------------------------------
+union SigninLogs, AADNonInteractiveUserSignInLogs
+| where TimeGenerated > ago(24h)
+| where AppId == "29d9ed98-a469-4536-ade2-f981bc1d605e"
+| where ResourceIdentity == "01cb2876-7ebd-4aa4-9cc9-d28bd4d359a9"
+| where IncomingTokenType == "refreshToken"
+| where UserType == "Member"
+| where tostring(AuthenticationProcessingDetails) has "adrs_access"
+| project TimeGenerated, UserPrincipalName, IPAddress, IncomingTokenType, SessionId, DeviceDetail;
+
+// ----------------------------------------------------------------------------
+// Signal 3: Unusual Device Registration in Entra ID (ROADtx Pattern)
+// Correlates Add device (10.0.19041.928) -> Add registered users -> Add owner
+// within 1 minute under the same CorrelationId.
+// ----------------------------------------------------------------------------
+let AddDevice = AuditLogs
+| where TimeGenerated > ago(24h)
+| where OperationName == "Add device"
+| where tostring(InitiatedBy) has "Device Registration Service"
+| where tostring(AdditionalDetails) has "Microsoft.OData.Client/"
+| where tostring(TargetResources) has "CloudAccountEnabled" and tostring(TargetResources) has "10.0.19041.928"
+| project AddTime = TimeGenerated, CorrelationId, DeviceInfo = TargetResources;
+let AddUsers = AuditLogs
+| where TimeGenerated > ago(24h)
+| where OperationName == "Add registered users to device"
+| where tostring(TargetResources) has "urn:ms-drs:enterpriseregistration.windows.net"
+| project UserTime = TimeGenerated, CorrelationId;
+let AddOwner = AuditLogs
+| where TimeGenerated > ago(24h)
+| where OperationName == "Add registered owner to device"
+| project OwnerTime = TimeGenerated, CorrelationId;
+AddDevice
+| join kind=inner AddUsers on CorrelationId
+| join kind=inner AddOwner on CorrelationId
+| where datetime_diff('second', OwnerTime, AddTime) between (0 .. 60)
+| project AddTime, OwnerTime, CorrelationId, DeviceInfo;
+
+// ----------------------------------------------------------------------------
+// Signal 4: Entra ID RT-to-PRT Transition from Same User and Device
+// ----------------------------------------------------------------------------
+let RTAuth = AADNonInteractiveUserSignInLogs
+| where TimeGenerated > ago(24h)
+| where ResultType == "0" and UserType == "Member"
+| where AppId == "29d9ed98-a469-4536-ade2-f981bc1d605e"
+| where IncomingTokenType == "refreshToken"
+| extend DeviceId = tostring(DeviceDetail.deviceId), TrustType = tostring(DeviceDetail.trustType)
+| where TrustType == "Azure AD joined" and isnotempty(DeviceId)
+| where tostring(TokenProtectionStatusDetails) has "unbound"
+| project RTTime = TimeGenerated, UserId, UserPrincipalName, DeviceId, RTIP = IPAddress;
+union SigninLogs, AADNonInteractiveUserSignInLogs
+| where TimeGenerated > ago(24h)
+| where ResultType == "0"
+| where IncomingTokenType == "primaryRefreshToken"
+| where ResourceDisplayName != "Device Registration Service"
+| extend DeviceId = tostring(DeviceDetail.deviceId)
+| join kind=inner RTAuth on UserId, DeviceId
+| where TimeGenerated between (RTTime .. (RTTime + 1d))
+| project RTTime, PRTTime = TimeGenerated, UserPrincipalName, DeviceId, ResourceDisplayName, RTIP, PRTIP = IPAddress;
+
+// ----------------------------------------------------------------------------
+// Signal 5: Unusual PRT Usage and Newly Registered Device (7-day New Terms)
+// ----------------------------------------------------------------------------
+let HistoricalDevices = union SigninLogs, AADNonInteractiveUserSignInLogs
+| where TimeGenerated between (ago(8d) .. ago(1d))
+| extend DeviceId = tostring(DeviceDetail.deviceId)
+| where isnotempty(DeviceId)
+| distinct UserPrincipalName, DeviceId;
+union SigninLogs, AADNonInteractiveUserSignInLogs
+| where TimeGenerated > ago(24h)
+| where UserType == "Member"
+| where tostring(TokenProtectionStatusDetails) has "unbound"
+| extend DeviceId = tostring(DeviceDetail.deviceId)
+| where isnotempty(DeviceId) and isnotempty(UserPrincipalName)
+| join kind=leftanti HistoricalDevices on UserPrincipalName, DeviceId
+| project TimeGenerated, UserPrincipalName, DeviceId, IPAddress, AppDisplayName, IncomingTokenType;

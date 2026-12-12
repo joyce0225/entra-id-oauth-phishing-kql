@@ -1,0 +1,64 @@
+// ============================================================================
+// Scenario 1: OAuth Phishing as Visual Studio Code Client
+// Source: Elastic Security Labs - Microsoft Entra ID OAuth Phishing & Detections
+// Target: Microsoft Sentinel / Defender XDR (KQL)
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// Signal 1: Microsoft Entra ID OAuth Phishing as Visual Studio Code Client
+// ----------------------------------------------------------------------------
+AADNonInteractiveUserSignInLogs
+| where TimeGenerated > ago(24h)
+| where ResultType == "0"
+| where UserType == "Member"
+| where AuthenticationProcessingDetails has "Oauth"
+| where ResourceDisplayName == "Microsoft Graph"
+    or ResourceIdentity == "00000003-0000-0000-c000-000000000000"
+| where AppId == "aebc6443-996d-45c2-90f0-388ff96faa56"
+    or AppDisplayName == "Visual Studio Code"
+| project TimeGenerated, UserPrincipalName, IPAddress, AppDisplayName, ResourceDisplayName, SessionId, UserAgent;
+
+// ----------------------------------------------------------------------------
+// Signal 2: Microsoft Entra Session Reuse with Suspicious Graph Access
+// Correlates Sign-In Logs + Microsoft Graph Activity Logs on SessionId across
+// multiple distinct IPs within a 5-minute window.
+// ----------------------------------------------------------------------------
+let SignIns = union SigninLogs, AADNonInteractiveUserSignInLogs
+| where TimeGenerated > ago(1h)
+| where isnotempty(SessionId) and isnotempty(IPAddress)
+| where AutonomousSystemNumber != "8075" // Exclude Microsoft ASN
+| project SignInTime = TimeGenerated, SessionId, UserPrincipalName, SignInIP = IPAddress, AppId;
+MicrosoftGraphActivityLogs
+| where TimeGenerated > ago(1h)
+| where isnotempty(SessionId) and isnotempty(IPAddress)
+| join kind=inner SignIns on SessionId
+| where abs(datetime_diff('minute', TimeGenerated, SignInTime)) <= 5
+| where IPAddress != SignInIP
+| summarize
+    UniqueIPs = make_set(pack_array(SignInIP, IPAddress)),
+    GraphRequests = count(),
+    SampleUris = make_set(RequestUri, 5),
+    FirstSeen = min(SignInTime),
+    LastSeen = max(TimeGenerated)
+    by SessionId, UserPrincipalName, AppId;
+
+// ----------------------------------------------------------------------------
+// Signal 3: Concurrent Sign-Ins with Suspicious Properties (Device Code / VSCode)
+// Flags users signing in from >= 2 distinct IPs within 1h using Device Code
+// without MFA or the VSCode client.
+// ----------------------------------------------------------------------------
+union SigninLogs, AADNonInteractiveUserSignInLogs
+| where TimeGenerated > ago(1h)
+| where ResultType == "0"
+| where isnotempty(IPAddress) and isnotempty(UserPrincipalName)
+| extend
+    IsDeviceCodeNoMFA = (AuthenticationProtocol == "deviceCode" and AuthenticationRequirement != "multiFactorAuthentication"),
+    IsVSCode = (AppId == "aebc6443-996d-45c2-90f0-388ff96faa56" or AppDisplayName == "Visual Studio Code")
+| summarize
+    DistinctIPCount = dcount(IPAddress),
+    IPs = make_set(IPAddress),
+    DeviceCodeHits = countif(IsDeviceCodeNoMFA),
+    VSCodeHits = countif(IsVSCode),
+    Apps = make_set(AppDisplayName)
+    by UserPrincipalName
+| where DistinctIPCount >= 2 and (DeviceCodeHits > 0 or VSCodeHits > 0);
